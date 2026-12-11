@@ -7,7 +7,8 @@ import setENV from "./function/setENV.mjs";
 import detectFormat from "./function/detectFormat.mjs";
 import detectPlatform from "./function/detectPlatform.mjs";
 import setCache from "./function/setCache.mjs";
-import Translate from "./class/Translate.mjs";
+import Translator from "./function/Translator.mjs";
+import combineText from "./function/combineText.mjs";
 import { BrowseResponse } from "./protobuf/google/protos/youtube/api/innertube/BrowseResponse.js";
 import { ColorLyricsResponse } from "./protobuf/spotify/lyrics/Lyrics.js";
 import { WireType, UnknownFieldHandler, reflectionMergePartial, MESSAGE_TYPE, MessageType, BinaryReader, isJsonObject, typeofJsonValue, jsonWriteOptions } from "@protobuf-ts/runtime";
@@ -197,7 +198,7 @@ Console.info(`FORMAT: ${FORMAT}`);
 							if (!body?.lyrics?.alternatives) body.lyrics.alternatives = [];
 							body.lyrics.alternatives.unshift({
 								language: Languages[1].toLowerCase(),
-								lines: translation,
+								lines: translation.map((line, i) => line ?? fullText[i]),
 							});
 							break;
 					}
@@ -304,7 +305,7 @@ Console.info(`FORMAT: ${FORMAT}`);
 							if (!body?.lyrics?.alternatives) body.lyrics.alternatives = [];
 							body.lyrics.alternatives.unshift({
 								language: Languages[1].toLowerCase(),
-								lines: translation,
+								lines: translation.map((line, i) => line ?? fullText[i]),
 							});
 							Console.debug(`body: ${JSON.stringify(body)}`);
 							rawBody = ColorLyricsResponse.toBinary(body);
@@ -324,130 +325,3 @@ Console.info(`FORMAT: ${FORMAT}`);
 })()
 	.catch(e => Console.error(e))
 	.finally(() => done($response));
-
-/***************** Function *****************/
-/**
- * Translator
- * @author VirgilClyne
- * @param {Array} text - full text
- * @param {String} method - method
- * @param {String} vendor - translate service vendor
- * @param {String} source - source language
- * @param {String} target - target language
- * @param {Object} api - translate service API
- * @param {Object} database - languages database
- * @param {Number} times - retry times
- * @param {Number} interval - retry interval
- * @param {Boolean} exponential - retry Exponential
- *
- * @return {Promise<*>}
- */
-async function Translator(vendor = "Google", method = "Part", text = [], [source = "AUTO", target = "ZH"], API = {}, times = 3, interval = 100, exponential = true) {
-	Console.log("☑️ Translator", `vendor: ${vendor}`, `method: ${method}`, `[source, target]: ${[source, target]}`);
-	// 翻译长度设置
-	let length = 127;
-	switch (vendor) {
-		case "Google":
-		case "GoogleCloud":
-		default:
-			length = 120;
-			break;
-		case "Microsoft":
-		case "Azure":
-			length = 99;
-			break;
-		case "DeepL":
-			length = 49;
-			break;
-		case "DeepLX":
-			length = 20;
-			break;
-	}
-	let Translation = [];
-	switch (method) {
-		default:
-		case "Part": {
-			// Part 逐段翻译
-			const parts = chunk(text, length);
-			Translation = await Promise.all(parts.map(async part => await retry(() => new Translate({ Source: source, Target: target, API: API })[vendor](part), times, interval, exponential))).then(part => part.flat(Number.POSITIVE_INFINITY));
-			break;
-		}
-		case "Row": // Row 逐行翻译
-			Translation = await Promise.all(text.map(async row => await retry(() => new Translate({ Source: source, Target: target, API: API })[vendor](row), times, interval, exponential)));
-			break;
-	}
-	//Console.debug(`Translation: ${JSON.stringify(Translation)}`);
-	Console.log("✅ Translator");
-	return Translation;
-}
-
-/**
- * combine two text
- * @author VirgilClyne
- * @param {String} originText - original text
- * @param {String} transText - translate text
- * @param {Boolean} ShowOnly - only show translate text
- * @param {String} position - position
- * @param {String} lineBreak - line break
- * @return {String} combined text
- */
-function combineText(originText, transText, ShowOnly = false, position = "Forward", lineBreak = "\n") {
-	let text = "";
-	switch (ShowOnly) {
-		case true:
-			text = transText;
-			break;
-		case false:
-		default:
-			switch (position) {
-				case "Forward":
-				default:
-					text = `${originText}${lineBreak}${transText}`;
-					break;
-				case "Reverse":
-					text = `${transText}${lineBreak}${originText}`;
-					break;
-			}
-	}
-	return text;
-}
-
-/**
- * Chunk Array
- * @author VirgilClyne
- * @param {Array} source - source
- * @param {Number} length - number
- * @return {Array<*>} target
- */
-function chunk(source, length) {
-	Console.log("☑️ Chunk Array");
-	let index = 0,
-		target = [];
-	while (index < source.length) target.push(source.slice(index, (index += length)));
-	//Console.log("✅ Chunk Array", `target: ${JSON.stringify(target)}`);
-	return target;
-}
-
-/**
- * Retries the given function until it succeeds given a number of retries and an interval between them. They are set
- * by default to retry 5 times with 1sec in between. There's also a flag to make the cooldown time exponential
- * @link https://gitlab.com/-/snippets/1775781
- * @author Daniel Iñigo <danielinigobanos@gmail.com>
- * @param {Function} fn - Returns a promise
- * @param {Number} retriesLeft - Number of retries. If -1 will keep retrying
- * @param {Number} interval - Millis between retries. If exponential set to true will be doubled each retry
- * @param {Boolean} exponential - Flag for exponential back-off mode
- * @return {Promise<*>}
- */
-async function retry(fn, retriesLeft = 5, interval = 1000, exponential = false) {
-	Console.log("☑️ retry", `剩余重试次数:${retriesLeft}`, `时间间隔:${interval}ms`);
-	try {
-		const val = await fn();
-		return val;
-	} catch (error) {
-		if (retriesLeft) {
-			await new Promise(r => setTimeout(r, interval));
-			return retry(fn, retriesLeft - 1, exponential ? interval * 2 : interval, exponential);
-		} else throw new Error("❌ retry, 最大重试次数");
-	}
-}

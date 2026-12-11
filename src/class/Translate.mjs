@@ -1,5 +1,24 @@
 import { Console, fetch } from "@nsnanocat/util";
 import MD5 from "crypto-js/md5.js";
+import { decodeHTML, escapeHTML } from "../function/HTMLEntities.mjs";
+
+/**
+ * 非 2xx 响应抛出带状态码的错误，供 retry 判断
+ * Throw an error carrying the status for non-2xx responses so retry can decide.
+ * @param {Object} response
+ * @param {String} vendor
+ * @return {Object} response
+ */
+function assertOK(response, vendor) {
+	const status = Number(response?.status ?? response?.statusCode);
+	if (status && (status < 200 || status > 299)) {
+		const error = new Error(`HTTP ${status}, vendor: ${vendor}`);
+		error.status = status;
+		error.headers = response?.headers ?? {};
+		throw error;
+	}
+	return response;
+}
 
 export default class Translate {
 	constructor(options = {}) {
@@ -137,7 +156,7 @@ export default class Translate {
 			"ZH-HK": "yue",
 			"ZH-HANT": "zh-Hant",
 		},
-		DeepL: { AUTO: "", BG: "BG", CS: "CS", DA: "DA", DE: "de", EL: "el", EN: "EN", ES: "ES", ET: "ET", FI: "FI", FR: "FR", HU: "HU", ID: "ID", IT: "IT", JA: "JA", KO: "ko", LT: "LT", LV: "LV", NL: "NL", PL: "PL", PT: "PT", RO: "RO", RU: "RU", SK: "SK", SL: "SL", SV: "SV", TR: "TR", ZH: "ZH" },
+		DeepL: { AUTO: "", BG: "BG", CS: "CS", DA: "DA", DE: "de", EL: "el", EN: "EN", ES: "ES", ET: "ET", FI: "FI", FR: "FR", HU: "HU", ID: "ID", IT: "IT", JA: "JA", KO: "ko", LT: "LT", LV: "LV", NL: "NL", PL: "PL", PT: "PT", RO: "RO", RU: "RU", SK: "SK", SL: "SL", SV: "SV", TR: "TR", ZH: "ZH", "ZH-HANS": "ZH-HANS", "ZH-HK": "ZH-HANT", "ZH-HANT": "ZH-HANT" },
 		Baidu: {
 			AUTO: "auto",
 			AR: "ara",
@@ -236,6 +255,7 @@ export default class Translate {
 		request.url = `${request.url}&sl=${source}&tl=${target}&q=${encodeURIComponent(text.join("\r"))}`;
 		return await fetch(request)
 			.then(response => {
+				assertOK(response, "Google");
 				const body = JSON.parse(response.body);
 				if (Array.isArray(body)) {
 					if (Array.isArray(body?.[0])) {
@@ -266,7 +286,7 @@ export default class Translate {
 					"Content-Type": "application/json; charset=utf-8",
 				};
 				request.body = JSON.stringify({
-					q: text,
+					q: text.map(escapeHTML),
 					source: source,
 					target: target,
 					format: "html",
@@ -278,7 +298,7 @@ export default class Translate {
 						break;
 					case "Key":
 					default:
-						request.url += `?key=${api?.Key ?? api?.Auth}`;
+						request.headers["X-Goog-Api-Key"] = api?.Key ?? api?.Auth;
 						break;
 				}
 				break;
@@ -293,15 +313,16 @@ export default class Translate {
 				request.body = JSON.stringify({
 					sourceLanguageCode: source,
 					targetLanguageCode: target,
-					contents: Array.isArray(text) ? text : [text],
+					contents: text.map(escapeHTML),
 					mimeType: "text/html",
 				});
 				break;
 		}
 		return await fetch(request)
 			.then(response => {
+				assertOK(response, "GoogleCloud");
 				const body = JSON.parse(response.body);
-				return body?.data?.translations?.map(item => item?.translatedText ?? `翻译失败, vendor: ${"GoogleCloud"}`);
+				return body?.data?.translations?.map(item => (item?.translatedText !== undefined ? decodeHTML(item.translatedText) : `翻译失败, vendor: ${"GoogleCloud"}`));
 			})
 			.catch(error => Promise.reject(error));
 	}
@@ -345,13 +366,14 @@ export default class Translate {
 				break;
 		}
 		text = text.map(item => {
-			return { text: item };
+			return { text: escapeHTML(item) };
 		});
 		request.body = JSON.stringify(text);
 		return await fetch(request)
 			.then(response => {
+				assertOK(response, "Microsoft");
 				const body = JSON.parse(response.body);
-				return body?.map(item => item?.translations?.[0]?.text ?? `翻译失败, vendor: ${"Microsoft"}`);
+				return body?.map(item => (item?.translations?.[0]?.text !== undefined ? decodeHTML(item.translations[0].text) : `翻译失败, vendor: ${"Microsoft"}`));
 			})
 			.catch(error => Promise.reject(error));
 	}
@@ -360,6 +382,8 @@ export default class Translate {
 		text = Array.isArray(text) ? text : [text];
 		source = this.#LanguagesCode.DeepL[source] ?? this.#LanguagesCode.DeepL[source?.split?.(/[-_]/)?.[0]] ?? source.toLowerCase();
 		target = this.#LanguagesCode.DeepL[target] ?? this.#LanguagesCode.DeepL[target?.split?.(/[-_]/)?.[0]] ?? target.toLowerCase();
+		// source_lang 只接受不带变体的语言代码（ZH-HANT → ZH）
+		source = source?.split?.("-")?.[0];
 		const request = {};
 		let BaseURL = "https://api-free.deepl.com";
 		switch (api?.Version) {
@@ -379,7 +403,7 @@ export default class Translate {
 			Authorization: `DeepL-Auth-Key ${api?.Token ?? api?.Auth}`,
 		};
 		const body = {
-			text: text,
+			text: text.map(escapeHTML),
 			//"source_lang": source,
 			target_lang: target,
 			tag_handling: "html",
@@ -388,8 +412,9 @@ export default class Translate {
 		request.body = JSON.stringify(body);
 		return await fetch(request)
 			.then(response => {
+				assertOK(response, "DeepL");
 				const body = JSON.parse(response.body);
-				return body?.translations?.map(item => item?.text ?? `翻译失败, vendor: ${"DeepL"}`);
+				return body?.translations?.map(item => (item?.text !== undefined ? decodeHTML(item.text) : `翻译失败, vendor: ${"DeepL"}`));
 			})
 			.catch(error => Promise.reject(error));
 	}
